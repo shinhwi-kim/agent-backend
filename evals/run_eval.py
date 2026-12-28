@@ -1,0 +1,101 @@
+"""Agent 전체를 돌려 도구 사용, 근거 인용, 승인 처리를 채점한다.
+
+    python -m evals.run_eval                 # 전체
+    python -m evals.run_eval submit_ok ...   # 특정 케이스만
+"""
+import json
+import os
+import sys
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+os.environ["DB_PATH"] = "data/eval.db"      # 평가 대화는 실제 기록과 분리 (core import 전에 설정)
+
+from google.genai import errors
+
+from core import run_agent
+
+HERE = Path(__file__).parent
+CASES = json.loads((HERE / "cases.json").read_text())
+
+
+def check(case, answer, trace):
+    called = [t["name"] for t in trace]
+    fails = []
+
+    for name in case.get("tools_required", []):
+        if name not in called:
+            fails.append(f"{name}을 호출하지 않음")
+    for name in case.get("tools_forbidden", []):
+        if name in called:
+            fails.append(f"{name}을 호출하면 안 됨")
+    for name, limit in case.get("max_calls", {}).items():
+        if called.count(name) > limit:
+            fails.append(f"{name}을 {called.count(name)}번 호출 (최대 {limit})")
+
+    for source in case.get("sources", []):
+        if source not in answer:
+            fails.append(f"근거 '{source}'를 인용하지 않음")
+    if case.get("not_found") and "찾지 못" not in answer:
+        fails.append("규정에서 찾지 못했다고 답하지 않음")
+
+    if "submitted" in case:
+        submitted = any(t["name"] == "submit_expense" and "result" in t["output"] for t in trace)
+        if submitted != case["submitted"]:
+            fails.append(f"신청 {'안 됨' if case['submitted'] else '돼버림'}")
+    return fails
+
+
+def run_case(case, retries=2):
+    trace = []
+    approve = lambda call: case.get("approve", "n") == "y"
+    started = time.time()
+    try:
+        answer = run_agent(case["question"], f"eval-{uuid.uuid4().hex[:8]}", approve=approve, trace=trace)
+        fails = check(case, answer or "", trace)
+    except errors.ClientError as e:
+        if e.code == 429 and retries:       # 무료 등급 분당 요청 제한: 기다렸다 처음부터 다시
+            print("  요청 한도 초과, 60초 후 다시 실행")
+            time.sleep(60)
+            return run_case(case, retries - 1)
+        answer, fails = "", [f"실행 에러: {str(e)[:200]}"]
+    except Exception as e:
+        answer, fails = "", [f"실행 에러: {str(e)[:200]}"]
+    return {
+        "id": case["id"],
+        "question": case["question"],
+        "passed": not fails,
+        "fails": fails,
+        "tools": [t["name"] for t in trace],
+        "answer": answer,
+        "seconds": round(time.time() - started, 1),
+        "trace": trace,
+    }
+
+
+def main(ids):
+    cases = [c for c in CASES if not ids or c["id"] in ids]
+    results = []
+    for case in cases:
+        print(f"\n=== {case['id']}: {case['question']}")
+        results.append(run_case(case))
+
+    print("\n\n결과")
+    for r in results:
+        mark = "PASS" if r["passed"] else "FAIL"
+        print(f"  {mark}  {r['id']:<22} 도구={r['tools']}  {r['seconds']}s")
+        for f in r["fails"]:
+            print(f"          - {f}")
+    passed = sum(r["passed"] for r in results)
+    print(f"\n{passed}/{len(results)} 통과")
+
+    out = HERE / "results" / f"{datetime.now():%Y%m%d-%H%M%S}.json"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(json.dumps(results, ensure_ascii=False, indent=2, default=str))
+    print(f"상세 기록: {out}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

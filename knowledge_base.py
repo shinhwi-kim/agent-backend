@@ -25,13 +25,22 @@ TOP_MIN_SCORE = 0.63    # 1등이 이보다 낮으면 관련 규정 없음으로
 MIN_SCORE = 0.58        # 나머지 결과도 이보다 낮으면 버린다
 
 
-def search(query, top_k=3):
+def rank(query):
+    # 모든 청크를 점수순으로 (기준값 적용 전)
     q = embed([f"task: search result | query: {query}"])[0]
     scored = [(similarity(q, v), c) for v, c in zip(KNOWLEDGE_VECTORS, KNOWLEDGE_CHUNKS)]
     scored.sort(key=lambda x: x[0], reverse=True)
-    if not scored or scored[0][0] < TOP_MIN_SCORE:
+    return scored
+
+
+def apply_thresholds(scored, top_k=3, top_min=TOP_MIN_SCORE, min_score=MIN_SCORE):
+    if not scored or scored[0][0] < top_min:
         return []
-    return [(s, c) for s, c in scored[:top_k] if s >= MIN_SCORE]
+    return [(s, c) for s, c in scored[:top_k] if s >= min_score]
+
+
+def search(query, top_k=3):
+    return apply_thresholds(rank(query), top_k)
 
 
 if __name__ == "__main__":

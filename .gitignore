@@ -12,3 +12,6 @@ __pycache__/
 # IDE / OS
 .idea/
 .DS_Store
+
+# 평가 결과
+evals/results/

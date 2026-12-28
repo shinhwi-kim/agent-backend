@@ -20,15 +20,18 @@ CONFIG = types.GenerateContentConfig(
     tools=[types.Tool(function_declarations=SPECS)],
 )
 
-def run_tool(call):
+def ask_approval(call):
+    print(f"\n[승인 필요] {call.name} {call.args}")
+    return input("실행할까요? (y/n) ").strip().lower() == "y"
+
+
+def run_tool(call, approve):
     func = FUNCTIONS.get(call.name)
     if func is None:
         return {"error": f"없는 도구: {call.name}"}
 
-    if call.name in NEED_APPROVED:
-        print(f"\n[승인 필요] {call.name} {call.args}")
-        if input("실행할까요? (y/n) ").strip().lower() != "y":
-            return {"error": "사용자가 거절했습니다. 다시 시도하지 마세요."}
+    if call.name in NEED_APPROVED and not approve(call):
+        return {"error": "사용자가 거절했습니다. 다시 시도하지 마세요."}
 
     try:
         return {"result": func(**(call.args or {}))}
@@ -36,7 +39,9 @@ def run_tool(call):
         return {"error": str(e)}
 
 
-def run_agent(question, thread_id):
+# approve: 승인 방법 (평가할 때는 정해진 답을 주는 함수로 바꿔 끼움)
+# trace: 리스트를 넘기면 도구 호출 기록을 여기에 쌓아줌
+def run_agent(question, thread_id, approve=ask_approval, trace=None):
     history = load_history(thread_id)
     contents = history + [types.Content(role="user", parts=[types.Part(text=question)])]
     start = len(history)                      # 여기부터가 이번 턴에 새로 생긴 메시지
@@ -52,8 +57,10 @@ def run_agent(question, thread_id):
         contents.append(res.candidates[0].content)
         results = []
         for call in res.function_calls:
-            output = run_tool(call)
+            output = run_tool(call, approve)
             print(f"[{step}번째] {call.name}({call.args}) → {output}")
+            if trace is not None:
+                trace.append({"step": step, "name": call.name, "args": dict(call.args or {}), "output": output})
             results.append(types.Part(function_response=types.FunctionResponse(
                 id=call.id, name=call.name, response=output,
             )))

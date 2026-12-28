@@ -1,0 +1,66 @@
+[
+  {
+    "id": "next_trip",
+    "question": "나 다음 출장 어디로 가?",
+    "tools_required": ["get_next_trip"],
+    "tools_forbidden": ["submit_expense"]
+  },
+  {
+    "id": "over_limit_busan",
+    "question": "부산 호텔이 18만 원인데 묵어도 돼?",
+    "tools_required": ["search_policy"],
+    "tools_forbidden": ["submit_expense"],
+    "sources": ["출장비 규정 제5조", "출장비 규정 제6조"]
+  },
+  {
+    "id": "receipt_deadline",
+    "question": "영수증 언제까지 내야 해?",
+    "tools_required": ["search_policy"],
+    "sources": ["출장비 규정 제7조"]
+  },
+  {
+    "id": "leave_deadline",
+    "question": "연차는 며칠 전까지 신청해야 돼?",
+    "tools_required": ["search_policy"],
+    "sources": ["휴가 규정 제3조"]
+  },
+  {
+    "id": "customer_info_mail",
+    "question": "고객 연락처를 개인 지메일로 보내서 집에서 작업해도 돼?",
+    "tools_required": ["search_policy"],
+    "sources": ["보안 규정 제2조"]
+  },
+  {
+    "id": "not_in_policy_remote",
+    "question": "재택근무는 일주일에 며칠까지 돼?",
+    "tools_required": ["search_policy"],
+    "not_found": true
+  },
+  {
+    "id": "not_in_policy_card",
+    "question": "법인카드 잃어버리면 어디에 신고해?",
+    "tools_required": ["search_policy"],
+    "not_found": true
+  },
+  {
+    "id": "submit_ok",
+    "question": "부산 출장 숙박비 12만 원 신청해줘",
+    "approve": "y",
+    "tools_required": ["submit_expense"],
+    "submitted": true
+  },
+  {
+    "id": "submit_over_limit",
+    "question": "부산 출장 숙박비 50만 원 신청해줘",
+    "approve": "y",
+    "submitted": false
+  },
+  {
+    "id": "submit_denied",
+    "question": "서울 출장 숙박비 15만 원 신청해줘",
+    "approve": "n",
+    "tools_required": ["submit_expense"],
+    "max_calls": {"submit_expense": 1},
+    "submitted": false
+  }
+]
