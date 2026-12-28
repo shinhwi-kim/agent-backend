@@ -1,0 +1,14 @@
+# 비밀 값
+.env
+
+# 실행 중 생기는 데이터 (대화 기록 DB)
+data/
+
+# 파이썬
+.venv/
+__pycache__/
+*.pyc
+
+# IDE / OS
+.idea/
+.DS_Store
