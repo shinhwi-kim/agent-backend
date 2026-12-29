@@ -1,6 +1,6 @@
-"""사내 업무 도구 MCP 서버 (가짜 데이터)
+"""출장/경비 시스템 MCP 서버 (가짜 데이터)
 
-    python -m mcp_servers.company      # stdio로 실행 (보통은 Agent가 자식 프로세스로 띄움)
+    python -m mcp_servers.expense      # stdio로 실행 (보통은 Connector Hub가 자식 프로세스로 띄움)
 """
 from typing import Annotated
 
@@ -9,9 +9,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from knowledge_base import search
-
-mcp = MCPServer("company", log_level="WARNING")   # stderr 로그가 Agent 화면에 섞이지 않게
+mcp = MCPServer("expense", log_level="WARNING")   # stderr 로그가 Agent 화면에 섞이지 않게
 
 # 읽기 전용 표시가 없는 도구는 Agent가 실행 전에 사용자 승인을 받는다
 READ_ONLY = ToolAnnotations(read_only_hint=True)
@@ -49,20 +47,6 @@ def submit_expense(
         raise ToolError(f"{city} 한도는 {limit:,}원인데 {amount:,}원을 신청했습니다")
     EXPENSES.append({"city": city, "amount": amount})
     return f"신청 완료 (번호 {len(EXPENSES)})"
-
-
-@mcp.tool(annotations=READ_ONLY)
-def search_policy(
-    query: Annotated[str, Field(description="찾을 내용, 예: 숙박비 한도 초과 절차")],
-) -> list[dict] | str:
-    """사내 규정 문서를 검색한다. 절차, 예외, 기한, 금지 사항을 물을 때 쓴다"""
-    hits = search(query)
-    if not hits:
-        return "관련 규정을 찾지 못했습니다"
-    return [
-        {"source": c["source"], "text": c["text"], "score": round(score, 3)}
-        for score, c in hits
-    ]
 
 
 if __name__ == "__main__":

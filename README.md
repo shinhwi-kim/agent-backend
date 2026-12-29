@@ -8,8 +8,9 @@ LLM이 스스로 도구를 골라 호출하고, 사내 규정을 검색해 근�
 ## 주요 기능
 
 - **Tool-calling Agent 루프**: 모델이 도구 호출을 요청하면 실행 결과를 돌려주고, 답이 나올 때까지 반복합니다. 최대 스텝(`MAX_STEPS`)을 넘기면 도구를 끄고 "확인한 것 / 확인하지 못한 것"을 구분해 답하게 합니다.
-- **MCP 기반 도구 연결**: 도구는 별도 MCP 서버(`mcp_servers/company.py`)가 제공하고, Agent는 시작할 때 도구 목록과 입력 스키마를 받아와 Gemini 형식으로 바꿔 씁니다. 도구 명세를 Agent 쪽에서 손으로 관리하지 않습니다.
-- **Human-in-the-loop 승인**: MCP 서버가 읽기 전용(`read_only_hint`)으로 표시하지 않은 도구는 사용자 승인 후에만 실행합니다. 거절하면 모델에게 재시도하지 말라고 알립니다.
+- **Connector Hub와 MCP 서버**: 도구는 업무별 MCP 서버(`expense`, `policy`)가 제공하고, Hub가 레지스트리(`connectors/servers.json`)에 적힌 서버들에 연결해 도구 목록을 하나로 묶습니다. 도구 이름에는 항상 서버 이름을 붙여(`expense__submit_expense`) 서버가 늘어나도 이름이 충돌하거나 바뀌지 않게 합니다. 연결에 실패한 서버는 건너뛰고 나머지로 계속 동작합니다.
+- **Human-in-the-loop 승인**: 승인 확인은 Hub가 맡습니다. MCP 서버가 읽기 전용(`read_only_hint`)으로 표시하지 않은 도구는 사용자 승인 후에만 실행하고, 서버 표시는 힌트일 뿐이라 레지스트리에서 `"approval": "always"`로 서버 단위 승인을 강제할 수 있습니다. 거절하면 모델에게 재시도하지 말라고 알립니다.
+- **도구 호출 감사 로그**: 모든 도구 호출(거절 포함)을 `tool_calls` 테이블에 thread, 서버, 도구, 인자, 승인 여부, 결과, 소요 시간과 함께 남깁니다.
 - **규정 검색 (RAG)**: 조항 단위로 미리 임베딩한 규정에서 코사인 유사도로 검색합니다. 점수 하한선을 두어 관련 규정이 없으면 빈 결과를 돌려주고, 모델은 "규정에서 찾지 못했다"고 답합니다.
 - **근거 기반 응답**: 시스템 프롬프트로 검색 결과에 있는 내용만 답하고 근거 조항을 인용하게 하며, 데이터끼리 충돌하면 숨기지 않고 알리게 합니다.
 - **Thread 단위 대화 기억**: `thread_id`별로 메시지(도구 호출과 결과 포함)를 SQLite에 저장하고, 다음 턴에 불러와 이어서 대화합니다.
@@ -37,14 +38,18 @@ flowchart TD
 .
 ├── core.py             # Agent 루프, 도구 실행, 승인 처리, CLI
 ├── connectors/
-│   └── mcp_client.py   # MCP 서버 연결, 도구 목록 조회, MCP ↔ Gemini 형식 변환
+│   ├── hub.py          # Connector Hub: 여러 서버 연결, 도구 이름 붙이기, 승인 정책, 호출 기록
+│   ├── mcp_client.py   # MCP 서버 하나와의 연결 (stdio)
+│   └── servers.json    # 레지스트리: 연결할 MCP 서버 목록
 ├── mcp_servers/
-│   └── company.py      # 사내 업무 도구 MCP 서버 (출장 조회, 한도 조회, 비용 신청, 규정 검색)
+│   ├── expense.py      # 출장/경비 MCP 서버 (출장 조회, 한도 조회, 비용 신청)
+│   └── policy.py       # 규정 검색 MCP 서버
 ├── knowledge_base.py   # 임베딩, 유사도 검색, 점수 하한선
 ├── embedded.py         # 규정 청크와 미리 계산한 임베딩 벡터 (가짜 데이터)
 ├── db/
 │   ├── connection.py   # DB 경로, 접속, 스키마
-│   └── threads.py      # thread 대화 기록 불러오기와 저장
+│   ├── threads.py      # thread 대화 기록 불러오기와 저장
+│   └── tool_calls.py   # 도구 호출 감사 로그 기록
 ├── evals/
 │   ├── cases.json            # Agent 평가 케이스
 │   ├── run_eval.py           # Agent 전체 실행 후 채점
@@ -83,8 +88,8 @@ python core.py 9b9faad2   # 기존 thread 이어서 대화
 
 ```
 > 부산 호텔이 18만 원인데 묵어도 돼?
-[1번째] get_travel_limit({'city': '부산'}) → {'result': '150,000원'}
-[1번째] search_policy({'query': '부산 숙박비 한도'}) → {'result': [...]}
+[1번째] expense__get_travel_limit({'city': '부산'}) → {'result': '150,000원'}
+[1번째] policy__search_policy({'query': '부산 숙박비 한도'}) → {'result': [...]}
 부산 지역의 숙박비 한도는 1박 기준 15만 원입니다 (출장비 규정 제5조).
 18만 원은 한도를 초과하므로 사전에 부서장의 승인을 받아야 합니다 (출장비 규정 제6조).
 
@@ -92,7 +97,7 @@ python core.py 9b9faad2   # 기존 thread 이어서 대화
 서울 지역의 숙박비 한도는 1박 기준 20만 원입니다 (출장비 규정 제5조). ...
 
 > 재택근무는 며칠까지 돼?
-[1번째] search_policy({'query': '재택근무 며칠'}) → {'result': '관련 규정을 찾지 못했습니다'}
+[1번째] policy__search_policy({'query': '재택근무 며칠'}) → {'result': '관련 규정을 찾지 못했습니다'}
 사내 규정 문서에서 재택근무 일수와 관련된 내용을 찾지 못했습니다.
 ```
 
@@ -122,6 +127,7 @@ python -m evals.tune_retrieval        # 검색 기준값 평가
 - [ ] 검색 개선: 리랭커 또는 1등 점수 대비 상대 기준
 - [ ] 승인 대기 비동기화: `input()` 대신 `runs` 테이블에 대기 상태를 저장하고 승인 API로 재개
 - [x] 도구를 MCP 서버로 분리
-- [ ] Connector Hub: 여러 MCP 서버 연결, 도구 이름 충돌 처리, 도구 검색
+- [x] Connector Hub: 여러 MCP 서버 연결, 도구 이름 충돌 처리, 승인 정책, 감사 로그
+- [ ] 도구 검색(`search_tools`)과 HTTP 원격 MCP 서버 연결
 - [ ] 가드레일: 프롬프트 인젝션 탐지, PII 마스킹, 인용 조항 검증
 - [ ] FastAPI 서버, 스트리밍, 트레이싱, Docker 배포

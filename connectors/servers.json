@@ -1,0 +1,4 @@
+[
+  {"name": "expense", "transport": "stdio", "module": "mcp_servers.expense"},
+  {"name": "policy", "transport": "stdio", "module": "mcp_servers.policy"}
+]

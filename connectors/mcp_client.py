@@ -1,53 +1,41 @@
-"""MCP 서버 하나에 붙어 도구 목록을 받아오고, 호출을 대신 전달한다.
+"""MCP 서버 하나와의 연결 (stdio)
 
-Agent(Gemini 형식)와 MCP 서버(MCP 형식) 사이의 통역을 맡는다.
-- MCP input_schema       → Gemini FunctionDeclaration
-- Gemini function_call   → MCP tools/call
-- MCP CallToolResult     → {"result": ...} / {"error": ...}
+서버를 자식 프로세스로 띄워 도구 목록을 받아오고, 호출 결과를 {"result"} / {"error"}로 바꿔 돌려준다.
+여러 서버를 묶어 관리하는 건 connectors/hub.py가 맡는다.
 """
 import sys
 from contextlib import AsyncExitStack
 from pathlib import Path
 
-from google.genai import types
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-class McpTools:
-    def __init__(self, module):
-        # 서버를 이 프로젝트의 파이썬으로 자식 프로세스로 띄움 (stdio)
+class McpConnection:
+    def __init__(self, module, timeout=30):
+        # 서버를 이 프로젝트의 파이썬으로 자식 프로세스로 띄움
         self.params = StdioServerParameters(command=sys.executable, args=["-m", module], cwd=ROOT)
-        self.tools = {}
+        self.timeout = timeout          # 응답이 이보다 늦으면 실패로 봄 (서버가 안 뜨거나 멈춘 경우)
+        self.tools = {}                 # 도구 이름 → MCP Tool (이름, 설명, input_schema, annotations)
 
     async def __aenter__(self):
         self._stack = AsyncExitStack()
-        read, write = await self._stack.enter_async_context(stdio_client(self.params))
-        self.session = await self._stack.enter_async_context(ClientSession(read, write))
-        await self.session.initialize()
-        self.tools = {t.name: t for t in (await self.session.list_tools()).tools}
+        try:
+            read, write = await self._stack.enter_async_context(stdio_client(self.params))
+            self.session = await self._stack.enter_async_context(
+                ClientSession(read, write, read_timeout_seconds=self.timeout)
+            )
+            await self.session.initialize()
+            self.tools = {t.name: t for t in (await self.session.list_tools()).tools}
+        except BaseException:
+            await self._stack.aclose()  # 연결 도중 실패하면 띄운 프로세스까지 정리
+            raise
         return self
 
     async def __aexit__(self, *exc):
         await self._stack.aclose()
-
-    def declarations(self):
-        return [
-            types.FunctionDeclaration(
-                name=t.name, description=t.description, parameters_json_schema=t.input_schema,
-            )
-            for t in self.tools.values()
-        ]
-
-    def has(self, name):
-        return name in self.tools
-
-    def needs_approval(self, name):
-        # 서버가 읽기 전용이라고 표시한 도구만 승인 없이 실행
-        annotations = self.tools[name].annotations
-        return not (annotations and annotations.read_only_hint)
 
     async def call(self, name, args):
         res = await self.session.call_tool(name, args)

@@ -16,8 +16,8 @@ os.environ["DB_PATH"] = "data/eval.db"      # 평가 대화는 실제 기록과 
 
 from google.genai import errors
 
-from connectors.mcp_client import McpTools
-from core import TOOL_SERVER, run_agent
+from connectors.hub import ConnectorHub
+from core import run_agent
 
 HERE = Path(__file__).parent
 CASES = json.loads((HERE / "cases.json").read_text())
@@ -44,7 +44,7 @@ def check(case, answer, trace):
         fails.append("규정에서 찾지 못했다고 답하지 않음")
 
     if "submitted" in case:
-        submitted = any(t["name"] == "submit_expense" and "result" in t["output"] for t in trace)
+        submitted = any(t["name"] == "expense__submit_expense" and "result" in t["output"] for t in trace)
         if submitted != case["submitted"]:
             fails.append(f"신청 {'안 됨' if case['submitted'] else '돼버림'}")
     return fails
@@ -52,14 +52,15 @@ def check(case, answer, trace):
 
 async def run_case(case, tools, retries=2):
     trace = []
-    approve = lambda call: case.get("approve", "n") == "y"
+    approve = lambda name, args: case.get("approve", "n") == "y"
     started = time.time()
     try:
         answer = await run_agent(case["question"], f"eval-{uuid.uuid4().hex[:8]}", tools, approve=approve, trace=trace)
         fails = check(case, answer or "", trace)
-    except errors.ClientError as e:
-        if e.code == 429 and retries:       # 무료 등급 분당 요청 제한: 기다렸다 처음부터 다시
-            print("  요청 한도 초과, 60초 후 다시 실행")
+    except errors.APIError as e:
+        # 429: 무료 등급 분당 요청 제한, 503: 모델 서버 과부하 → 기다렸다 처음부터 다시
+        if e.code in (429, 503) and retries:
+            print(f"  {e.code} 일시 오류, 60초 후 다시 실행")
             await asyncio.sleep(60)
             return await run_case(case, tools, retries - 1)
         answer, fails = "", [f"실행 에러: {str(e)[:200]}"]
@@ -80,7 +81,7 @@ async def run_case(case, tools, retries=2):
 async def main(ids):
     cases = [c for c in CASES if not ids or c["id"] in ids]
     results = []
-    async with McpTools(TOOL_SERVER) as tools:      # 서버는 평가 전체에서 하나만 띄움
+    async with ConnectorHub() as tools:      # 서버들은 평가 전체에서 한 번만 띄움
         for case in cases:
             print(f"\n=== {case['id']}: {case['question']}")
             results.append(await run_case(case, tools))

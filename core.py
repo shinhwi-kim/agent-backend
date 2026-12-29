@@ -4,39 +4,25 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
-from connectors.mcp_client import McpTools
+from connectors.hub import ConnectorHub
 from db.threads import load_history, save_messages
 load_dotenv()
 client = genai.Client(http_options=types.HttpOptions(timeout=25000))
 MODEL = "gemini-3.5-flash-lite"
 MAX_STEPS = 5
-TOOL_SERVER = "mcp_servers.company"      # 도구를 제공하는 MCP 서버 모듈
 
 SYSTEM = """너는 사내 업무 도우미다.
-- 규정에 관한 답은 search_policy 결과에 있는 내용으로만 하고, 근거 조항을 함께 적는다.
+- 규정에 관한 답은 policy__search_policy 결과에 있는 내용으로만 하고, 근거 조항을 함께 적는다.
 - 검색 결과에 답이 없으면 규정에서 찾지 못했다고 말한다.
 - 만약 조사한 데이터의 결과가 충돌되는 경우 숨기지 말고 다르다고 알린다"""
 
 
-def ask_approval(call):
-    print(f"\n[승인 필요] {call.name} {call.args}")
+def ask_approval(name, args):
+    print(f"\n[승인 필요] {name} {args}")
     return input("실행할까요? (y/n) ").strip().lower() == "y"
 
 
-async def run_tool(call, tools, approve):
-    if not tools.has(call.name):
-        return {"error": f"없는 도구: {call.name}"}
-
-    if tools.needs_approval(call.name) and not approve(call):
-        return {"error": "사용자가 거절했습니다. 다시 시도하지 마세요."}
-
-    try:
-        return await tools.call(call.name, dict(call.args or {}))
-    except Exception as e:                  # 서버 연결 문제 등
-        return {"error": str(e)}
-
-
-# tools: MCP 서버에서 받아온 도구 (McpTools)
+# tools: 도구를 제공하는 ConnectorHub (승인 확인, 서버 라우팅, 호출 기록까지 맡음)
 # approve: 승인 방법 (평가할 때는 정해진 답을 주는 함수로 바꿔 끼움)
 # trace: 리스트를 넘기면 도구 호출 기록을 여기에 쌓아줌
 async def run_agent(question, thread_id, tools, approve=ask_approval, trace=None):
@@ -59,7 +45,7 @@ async def run_agent(question, thread_id, tools, approve=ask_approval, trace=None
         contents.append(res.candidates[0].content)
         results = []
         for call in res.function_calls:
-            output = await run_tool(call, tools, approve)
+            output = await tools.call(call.name, dict(call.args or {}), approve, thread_id)
             print(f"[{step}번째] {call.name}({call.args}) → {output}")
             if trace is not None:
                 trace.append({"step": step, "name": call.name, "args": dict(call.args or {}), "output": output})
@@ -94,7 +80,7 @@ async def run_agent(question, thread_id, tools, approve=ask_approval, trace=None
 
 
 async def main(thread_id):
-    async with McpTools(TOOL_SERVER) as tools:
+    async with ConnectorHub() as tools:
         print(f"thread_id: {thread_id}  (이어서 하려면: python core.py {thread_id})")
         print(f"도구: {', '.join(tools.tools)}")
         while question := input("\n> ").strip():
