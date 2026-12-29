@@ -9,7 +9,12 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-mcp = MCPServer("expense", log_level="WARNING")   # stderr 로그가 Agent 화면에 섞이지 않게
+INSTRUCTIONS = """출장 일정 조회, 도시별 숙박비 한도 조회, 숙박비 신청을 처리하는 경비 시스템.
+- 금액은 원 단위이고, 숙박비 한도는 1박 기준이다.
+- get_next_trip은 사용자가 도시나 날짜를 말하지 않고 "내 출장"처럼 물을 때만 쓴다. 질문에 도시가 있으면 부르지 않는다.
+- submit_expense는 한도를 넘는 금액이면 실패한다. 한도를 넘는 요청은 신청하지 말고 먼저 사용자에게 알린다."""
+
+mcp = MCPServer("expense", instructions=INSTRUCTIONS, log_level="WARNING")   # 로그는 stderr로, Agent 화면에 섞이지 않게
 
 # 읽기 전용 표시가 없는 도구는 Agent가 실행 전에 사용자 승인을 받는다
 READ_ONLY = ToolAnnotations(read_only_hint=True)

@@ -2,6 +2,7 @@
 
 - 레지스트리(servers.json)에 적힌 서버에 연결하고, 실패한 서버는 건너뛴다
 - 도구 이름 앞에 서버 이름을 붙여 충돌을 막는다 (expense__submit_expense)
+- 서버들이 알려준 사용 안내(instructions)를 모아 Agent에게 준다
 - 호출을 해당 서버로 보내기 전에 승인 정책을 확인한다
 - 모든 호출(거절 포함)을 tool_calls 테이블에 남긴다
 
@@ -22,6 +23,7 @@ from db.tool_calls import record_tool_call
 
 SEP = "__"
 REGISTRY = Path(__file__).parent / "servers.json"
+MAX_INSTRUCTIONS = 1000     # 서버 하나의 사용 안내 최대 길이 (글자)
 
 
 def connect(server):
@@ -60,6 +62,18 @@ class ConnectorHub:
             )
             for name, (_, tool) in self.tools.items()
         ]
+
+    def instructions(self):
+        # 연결된 서버들의 사용 안내를 모아 시스템 프롬프트에 붙일 형태로
+        # 다른 팀이 만든 서버의 텍스트라 길이를 제한하고, 안내 구역 안에만 둔다
+        sections = [
+            f"## {name} (도구 이름 앞에 {name}{SEP} 가 붙음)\n{conn.instructions.strip()[:MAX_INSTRUCTIONS]}"
+            for name, conn in self.connections.items()
+            if conn.instructions
+        ]
+        if not sections:
+            return ""
+        return "[연결된 시스템 사용 안내]\n아래는 각 시스템이 제공한 도구 사용법이다.\n\n" + "\n\n".join(sections)
 
     def needs_approval(self, name):
         server, tool = self.tools[name]

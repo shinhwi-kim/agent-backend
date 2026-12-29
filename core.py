@@ -11,9 +11,8 @@ client = genai.Client(http_options=types.HttpOptions(timeout=25000))
 MODEL = "gemini-3.5-flash-lite"
 MAX_STEPS = 5
 
+# 공통 규칙만 둔다. 시스템별 사용법은 각 MCP 서버가 instructions로 알려주고 Hub가 붙여줌
 SYSTEM = """너는 사내 업무 도우미다.
-- 규정에 관한 답은 policy__search_policy 결과에 있는 내용으로만 하고, 근거 조항을 함께 적는다.
-- 검색 결과에 답이 없으면 규정에서 찾지 못했다고 말한다.
 - 만약 조사한 데이터의 결과가 충돌되는 경우 숨기지 말고 다르다고 알린다"""
 
 
@@ -26,8 +25,9 @@ def ask_approval(name, args):
 # approve: 승인 방법 (평가할 때는 정해진 답을 주는 함수로 바꿔 끼움)
 # trace: 리스트를 넘기면 도구 호출 기록을 여기에 쌓아줌
 async def run_agent(question, thread_id, tools, approve=ask_approval, trace=None):
+    system = "\n\n".join(filter(None, [SYSTEM, tools.instructions()]))
     config = types.GenerateContentConfig(
-        system_instruction=SYSTEM,
+        system_instruction=system,
         tools=[types.Tool(function_declarations=tools.declarations())],
     )
     history = load_history(thread_id)
@@ -62,7 +62,7 @@ async def run_agent(question, thread_id, tools, approve=ask_approval, trace=None
         ]
     )
     final_config = types.GenerateContentConfig(
-        system_instruction=SYSTEM,           # 마지막 답에도 근거 규칙 유지
+        system_instruction=system,           # 마지막 답에도 근거 규칙 유지
         tools=config.tools,
         tool_config=types.ToolConfig(
             function_calling_config=types.FunctionCallingConfig(mode="NONE")  # 도구 사용 금지

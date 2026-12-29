@@ -19,6 +19,7 @@ class McpConnection:
         self.params = StdioServerParameters(command=sys.executable, args=["-m", module], cwd=ROOT)
         self.timeout = timeout          # 응답이 이보다 늦으면 실패로 봄 (서버가 안 뜨거나 멈춘 경우)
         self.tools = {}                 # 도구 이름 → MCP Tool (이름, 설명, input_schema, annotations)
+        self.instructions = None        # 서버가 initialize 때 알려주는 사용 안내
 
     async def __aenter__(self):
         self._stack = AsyncExitStack()
@@ -27,7 +28,7 @@ class McpConnection:
             self.session = await self._stack.enter_async_context(
                 ClientSession(read, write, read_timeout_seconds=self.timeout)
             )
-            await self.session.initialize()
+            self.instructions = (await self.session.initialize()).instructions
             self.tools = {t.name: t for t in (await self.session.list_tools()).tools}
         except BaseException:
             await self._stack.aclose()  # 연결 도중 실패하면 띄운 프로세스까지 정리

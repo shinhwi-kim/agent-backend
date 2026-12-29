@@ -10,7 +10,11 @@ from mcp.types import ToolAnnotations
 
 from knowledge_base.search import search
 
-mcp = MCPServer("policy", log_level="WARNING")
+INSTRUCTIONS = """사내 규정(출장비, 휴가, 보안 등) 검색 시스템.
+- 규정에 관한 답은 search_policy 결과에 있는 내용으로만 하고, 근거 조항을 함께 적는다.
+- 검색 결과에 답이 없으면 규정에서 찾지 못했다고 말한다."""
+
+mcp = MCPServer("policy", instructions=INSTRUCTIONS, log_level="WARNING")
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
