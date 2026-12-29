@@ -3,6 +3,7 @@
     python -m evals.run_eval                 # 전체
     python -m evals.run_eval submit_ok ...   # 특정 케이스만
 """
+import asyncio
 import json
 import os
 import sys
@@ -15,7 +16,8 @@ os.environ["DB_PATH"] = "data/eval.db"      # 평가 대화는 실제 기록과 
 
 from google.genai import errors
 
-from core import run_agent
+from connectors.mcp_client import McpTools
+from core import TOOL_SERVER, run_agent
 
 HERE = Path(__file__).parent
 CASES = json.loads((HERE / "cases.json").read_text())
@@ -48,18 +50,18 @@ def check(case, answer, trace):
     return fails
 
 
-def run_case(case, retries=2):
+async def run_case(case, tools, retries=2):
     trace = []
     approve = lambda call: case.get("approve", "n") == "y"
     started = time.time()
     try:
-        answer = run_agent(case["question"], f"eval-{uuid.uuid4().hex[:8]}", approve=approve, trace=trace)
+        answer = await run_agent(case["question"], f"eval-{uuid.uuid4().hex[:8]}", tools, approve=approve, trace=trace)
         fails = check(case, answer or "", trace)
     except errors.ClientError as e:
         if e.code == 429 and retries:       # 무료 등급 분당 요청 제한: 기다렸다 처음부터 다시
             print("  요청 한도 초과, 60초 후 다시 실행")
-            time.sleep(60)
-            return run_case(case, retries - 1)
+            await asyncio.sleep(60)
+            return await run_case(case, tools, retries - 1)
         answer, fails = "", [f"실행 에러: {str(e)[:200]}"]
     except Exception as e:
         answer, fails = "", [f"실행 에러: {str(e)[:200]}"]
@@ -75,12 +77,13 @@ def run_case(case, retries=2):
     }
 
 
-def main(ids):
+async def main(ids):
     cases = [c for c in CASES if not ids or c["id"] in ids]
     results = []
-    for case in cases:
-        print(f"\n=== {case['id']}: {case['question']}")
-        results.append(run_case(case))
+    async with McpTools(TOOL_SERVER) as tools:      # 서버는 평가 전체에서 하나만 띄움
+        for case in cases:
+            print(f"\n=== {case['id']}: {case['question']}")
+            results.append(await run_case(case, tools))
 
     print("\n\n결과")
     for r in results:
@@ -98,4 +101,4 @@ def main(ids):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    asyncio.run(main(sys.argv[1:]))
