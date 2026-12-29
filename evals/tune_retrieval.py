@@ -8,7 +8,7 @@
 import json
 from pathlib import Path
 
-from knowledge_base import MIN_SCORE, TOP_MIN_SCORE, apply_thresholds, rank
+from knowledge_base.search import MIN_SCORE, TOP_MIN_SCORE, apply_thresholds, rank
 
 TOP_K = 3
 CASES = json.loads((Path(__file__).parent / "retrieval_cases.json").read_text())

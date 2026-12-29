@@ -44,8 +44,9 @@ flowchart TD
 ├── mcp_servers/
 │   ├── expense.py      # 출장/경비 MCP 서버 (출장 조회, 한도 조회, 비용 신청)
 │   └── policy.py       # 규정 검색 MCP 서버
-├── knowledge_base.py   # 임베딩, 유사도 검색, 점수 하한선
-├── embedded.py         # 규정 청크와 미리 계산한 임베딩 벡터 (가짜 데이터)
+├── knowledge_base/
+│   ├── search.py       # 임베딩, 유사도 검색, 점수 하한선
+│   └── policy_data.py  # 규정 청크와 미리 계산한 임베딩 벡터 (가짜 데이터)
 ├── db/
 │   ├── connection.py   # DB 경로, 접속, 스키마
 │   ├── threads.py      # thread 대화 기록 불러오기와 저장
@@ -75,7 +76,7 @@ python core.py            # 새 thread로 시작
 python core.py 9b9faad2   # 기존 thread 이어서 대화
 ```
 
-빈 줄을 입력하면 종료합니다. 검색만 따로 확인하려면 `python knowledge_base.py`를 실행합니다.
+빈 줄을 입력하면 종료합니다. 검색만 따로 확인하려면 `python -m knowledge_base.search`를 실행합니다.
 
 ### 환경 변수
 

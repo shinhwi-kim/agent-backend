@@ -2,7 +2,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
-from embedded import KNOWLEDGE_VECTORS, KNOWLEDGE_CHUNKS
+from knowledge_base.policy_data import KNOWLEDGE_VECTORS, KNOWLEDGE_CHUNKS
 
 load_dotenv()
 client = genai.Client(http_options=types.HttpOptions(timeout=25000))

@@ -8,7 +8,7 @@ from pydantic import Field
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
-from knowledge_base import search
+from knowledge_base.search import search
 
 mcp = MCPServer("policy", log_level="WARNING")
 
