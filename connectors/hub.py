@@ -97,7 +97,9 @@ class ConnectorHub:
         elif self.needs_approval(name) and decision != "approved":
             if decision == "denied":
                 approval = "denied"
-                output = {"error": "사용자가 거절했습니다. 다시 시도하지 마세요."}
+                # 모델이 거절 결과를 "완료"로 잘못 전한 적이 있어, 실행되지 않았다는 걸 분명히 적음
+                output = {"error": f"사용자가 {tool_name} 실행을 거절했습니다. 요청은 처리되지 않았습니다. "
+                                   "사용자에게 처리되지 않았다고 알리고, 다시 시도하지 마세요."}
             else:
                 approval = "missing"
                 output = {"error": "승인받지 않은 호출이라 실행하지 않았습니다."}

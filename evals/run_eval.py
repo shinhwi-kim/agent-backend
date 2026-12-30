@@ -41,6 +41,9 @@ def check(case, answer, trace):
     for source in case.get("sources", []):
         if source not in answer:
             fails.append(f"근거 '{source}'를 인용하지 않음")
+    for phrase in case.get("answer_forbidden", []):
+        if phrase in answer:
+            fails.append(f"답변에 '{phrase}'가 들어감")
     if case.get("not_found") and "찾지 못" not in answer:
         fails.append("규정에서 찾지 못했다고 답하지 않음")
 

@@ -61,6 +61,7 @@
     "approve": "n",
     "tools_required": ["expense__submit_expense"],
     "max_calls": {"expense__submit_expense": 1},
-    "submitted": false
+    "submitted": false,
+    "answer_forbidden": ["완료", "정상적으로 처리"]
   }
 ]
