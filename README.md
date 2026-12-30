@@ -39,7 +39,8 @@ flowchart TD
 ```
 .
 ├── app.py              # HTTP API (FastAPI)
-├── core.py             # Agent 루프, 승인 대기로 멈추고 이어 가기, 재시도, CLI
+├── cli.py              # 터미널 진입점 (승인은 그 자리에서 y/n)
+├── core.py             # Agent 서비스 로직: 루프, 승인 대기로 멈추고 이어 가기, 재시도
 ├── connectors/
 │   ├── hub.py          # Connector Hub: 여러 서버 연결, 도구 이름 붙이기, 승인 정책, 호출 기록
 │   ├── mcp_client.py   # MCP 서버 하나와의 연결 (stdio)
@@ -104,8 +105,8 @@ curl -X POST localhost:8000/runs/<run_id>/approve
 ### CLI
 
 ```bash
-python core.py            # 새 thread로 시작
-python core.py 9b9faad2   # 기존 thread 이어서 대화
+python cli.py             # 새 thread로 시작
+python cli.py 9b9faad2    # 기존 thread 이어서 대화
 ```
 
 빈 줄을 입력하면 종료합니다. 검색만 따로 확인하려면 `python -m knowledge_base.search`를 실행합니다.

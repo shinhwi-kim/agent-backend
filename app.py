@@ -16,8 +16,8 @@ from google.genai import errors
 from pydantic import BaseModel
 
 from connectors.hub import ConnectorHub
-from core import RunStateError, resume_run, retry_run, run_agent
-from db.runs import active_run, get_run, latest_run
+from core import RunStateError, ThreadBusy, resume_run, retry_run, run_agent
+from db.runs import get_run
 from db.threads import create_thread, load_history, thread_exists
 
 
@@ -50,9 +50,10 @@ async def list_messages(thread_id: str):
 @app.post("/threads/{thread_id}/messages")
 async def send_message(thread_id: str, body: MessageIn, request: Request):
     require_thread(thread_id)
-    if run_id := active_run(thread_id):
-        raise HTTPException(409, {"message": "처리 중이거나 승인 대기 중인 실행이 있습니다", "run_id": run_id})
-    return await call_model(run_agent(body.content, thread_id, request.app.state.hub))
+    try:
+        return await call_model(run_agent(body.content, thread_id, request.app.state.hub))
+    except ThreadBusy as e:
+        raise HTTPException(409, {"message": str(e), "run_id": e.run_id})
 
 
 @app.get("/runs/{run_id}")
@@ -75,12 +76,8 @@ async def deny(run_id: str, request: Request):
 
 @app.post("/runs/{run_id}/retry")
 async def retry(run_id: str, request: Request):
-    run = get_run(run_id)
-    if run is None:
+    if get_run(run_id) is None:
         raise HTTPException(404, "없는 실행")
-    # 실패 뒤에 같은 thread에서 대화가 더 진행됐으면, 이 턴을 끼워 넣을 수 없음
-    if latest_run(run["thread_id"]) != run_id:
-        raise HTTPException(409, "이후에 진행된 대화가 있어 재시도할 수 없습니다")
     try:
         return await call_model(retry_run(run_id, request.app.state.hub))
     except RunStateError as e:

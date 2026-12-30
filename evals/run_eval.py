@@ -5,6 +5,7 @@
 """
 import asyncio
 import json
+import logging
 import os
 import sys
 import time
@@ -106,4 +107,6 @@ async def main(ids):
 
 
 if __name__ == "__main__":
+    logging.basicConfig(format="%(message)s")
+    logging.getLogger("core").setLevel(logging.INFO)     # 케이스별 도구 호출 기록을 화면에
     asyncio.run(main(sys.argv[1:]))

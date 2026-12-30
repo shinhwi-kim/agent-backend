@@ -1,13 +1,17 @@
-import asyncio
+"""Agent 서비스 로직: 모델 호출과 도구 실행 반복, 승인 대기로 멈추고 이어 가기, 실패 후 재시도
+
+입출력은 진입점이 맡는다: app.py (HTTP), cli.py (터미널), evals/run_eval.py (평가)
+"""
+import logging
 
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
-from connectors.hub import ConnectorHub
-from db.runs import claim_run, create_run, finish_run, save_state
+from db.runs import active_run, claim_run, create_run, finish_run, get_run, latest_run, save_state
 from db.threads import load_history, save_messages
 load_dotenv()
+log = logging.getLogger(__name__)
 client = genai.Client(http_options=types.HttpOptions(timeout=25000))
 MODEL = "gemini-3.5-flash-lite"
 MAX_STEPS = 5
@@ -29,6 +33,14 @@ class RunStateError(Exception):
     """이어 갈 수 없는 상태의 실행 (이미 처리됐거나, 승인 대기/실패 상태가 아님)"""
 
 
+class ThreadBusy(Exception):
+    """처리 중이거나 승인 대기 중인 실행이 있는 thread에 새 메시지가 옴"""
+
+    def __init__(self, run_id):
+        super().__init__(f"처리 중이거나 승인 대기 중인 실행이 있습니다 ({run_id})")
+        self.run_id = run_id
+
+
 # 실행 결과는 두 가지 중 하나
 #   {"run_id", "status": "completed", "answer"}
 #   {"run_id", "status": "waiting_approval", "approval": {"tool", "args"}}
@@ -38,6 +50,8 @@ class RunStateError(Exception):
 # tools: 도구를 제공하는 ConnectorHub (승인 확인, 서버 라우팅, 호출 기록까지 맡음)
 # trace: 리스트를 넘기면 도구 호출 기록을 여기에 쌓아줌
 async def run_agent(question, thread_id, tools, trace=None):
+    if busy := active_run(thread_id):
+        raise ThreadBusy(busy)
     run = {
         "id": create_run(thread_id),
         "thread_id": thread_id,
@@ -58,6 +72,10 @@ async def resume_run(run_id, approved, tools, trace=None):
 
 # 이미 실행한 도구는 다시 실행하지 않고, 실패한 모델 호출부터 다시 함
 async def retry_run(run_id, tools, trace=None):
+    info = get_run(run_id)
+    # 실패 뒤에 같은 thread에서 대화가 더 진행됐으면, 이 턴을 끼워 넣을 수 없음
+    if info and latest_run(info["thread_id"]) != run_id:
+        raise RunStateError("이후에 진행된 대화가 있어 재시도할 수 없습니다")
     run = claim_run(run_id, "failed")
     if run is None:
         raise RunStateError("실패한 실행이 아닙니다")
@@ -87,7 +105,7 @@ async def drive(run, tools, trace=None, decision=None):
                     }
                 output = await tools.call(call["name"], call["args"], run["thread_id"], decision)
                 decision = None                  # 결정은 멈췄던 호출 하나에만 적용
-                print(f"[{run['step']}번째] {call['name']}({call['args']}) → {output}")
+                log.info("[%s번째] %s(%s) → %s", run["step"], call["name"], call["args"], output)
                 if trace is not None:
                     trace.append({"step": run["step"], "name": call["name"], "args": call["args"], "output": output})
                 run["results"].append(types.Part(function_response=types.FunctionResponse(
@@ -141,27 +159,3 @@ def complete(run, res, fallback=None):
     finish_run(run["id"], answer)
     return {"run_id": run["id"], "status": "completed", "answer": answer}
 
-
-def ask_approval(name, args):
-    print(f"\n[승인 필요] {name} {args}")
-    return input("실행할까요? (y/n) ").strip().lower() == "y"
-
-
-async def main(thread_id):
-    async with ConnectorHub() as tools:
-        print(f"thread_id: {thread_id}  (이어서 하려면: python core.py {thread_id})")
-        print(f"도구: {', '.join(tools.tools)}")
-        while question := input("\n> ").strip():
-            result = await run_agent(question, thread_id, tools)
-            while result["status"] == "waiting_approval":
-                approval = result["approval"]
-                approved = ask_approval(approval["tool"], approval["args"])
-                result = await resume_run(result["run_id"], approved, tools)
-            print(result["answer"])
-
-
-if __name__ == "__main__":
-    import sys
-    import uuid
-
-    asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else uuid.uuid4().hex[:8]))
