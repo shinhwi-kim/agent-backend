@@ -12,7 +12,10 @@ from mcp.types import ToolAnnotations
 INSTRUCTIONS = """출장 일정 조회, 도시별 숙박비 한도 조회, 숙박비 신청을 처리하는 경비 시스템.
 - 금액은 원 단위이고, 숙박비 한도는 1박 기준이다.
 - get_next_trip은 사용자가 도시나 날짜를 말하지 않고 "내 출장"처럼 물을 때만 쓴다. 질문에 도시가 있으면 부르지 않는다.
-- submit_expense는 한도를 넘는 금액이면 실패한다. 한도를 넘는 요청은 신청하지 말고 먼저 사용자에게 알린다."""
+- submit_expense는 한도를 넘는 금액이면 실패한다. 한도를 넘는 요청은 신청하지 말고 먼저 사용자에게 알린다.
+- get_travel_limit은 한도 금액만 알려준다.
+  - 금액이 한도 이내면 규정을 더 찾지 않고 요청받은 대로 진행한다. 신청 요청이면 submit_expense를 호출한다.
+  - 금액이 한도를 넘는 경우에만, 넘어도 가능한지와 필요한 절차를 policy__search_policy로 확인해서 함께 안내한다."""
 
 mcp = MCPServer("expense", instructions=INSTRUCTIONS, log_level="WARNING")   # 로그는 stderr로, Agent 화면에 섞이지 않게
 
