@@ -11,13 +11,29 @@ import uuid
 from google.genai import errors
 
 from connectors.hub import ConnectorHub
-from core import ThreadBusy, resume_run, retry_run, run_agent
+from core import ThreadBusy, stream_agent, stream_resume, stream_retry
 from db.runs import get_run
 
 
 def ask_approval(name, args):
     print(f"\n[승인 필요] {name} {args}")
     return input("실행할까요? (y/n) ").strip().lower() == "y"
+
+
+async def show(events):
+    # 답변은 생성되는 대로 바로 출력 (도구 호출 기록은 logging으로 나옴)
+    result, printed = None, False
+    async for e in events:
+        if e["event"] == "token":
+            print(e["text"], end="", flush=True)
+            printed = True
+        elif e["event"] == "done":
+            result = {k: v for k, v in e.items() if k != "event"}
+    if printed:
+        print()
+    elif result and result["status"] == "completed":
+        print(result["answer"])
+    return result
 
 
 async def with_retry(call, tools):
@@ -29,7 +45,7 @@ async def with_retry(call, tools):
         if input("다시 시도할까요? (y/n) ").strip().lower() != "y":
             print(f"나중에 POST /runs/{e.run_id}/retry 로 이어 갈 수 있습니다")
             return None
-        return await with_retry(lambda: retry_run(e.run_id, tools), tools)
+        return await with_retry(lambda: show(stream_retry(e.run_id, tools)), tools)
 
 
 async def until_done(result, tools):
@@ -38,7 +54,7 @@ async def until_done(result, tools):
         approval = result["approval"]
         approved = ask_approval(approval["tool"], approval["args"])
         run_id = result["run_id"]
-        result = await with_retry(lambda: resume_run(run_id, approved, tools), tools)
+        result = await with_retry(lambda: show(stream_resume(run_id, approved, tools)), tools)
     return result
 
 
@@ -48,7 +64,7 @@ async def main(thread_id):
         print(f"도구: {', '.join(tools.tools)}")
         while question := input("\n> ").strip():
             try:
-                result = await with_retry(lambda: run_agent(question, thread_id, tools), tools)
+                result = await with_retry(lambda: show(stream_agent(question, thread_id, tools)), tools)
             except ThreadBusy as e:
                 # 이전에(API 등에서) 승인 대기로 멈춘 실행이 있으면 그것부터 처리
                 run = get_run(e.run_id)
@@ -57,8 +73,7 @@ async def main(thread_id):
                     continue
                 print("이전에 승인 대기로 멈춘 실행이 있어 먼저 처리합니다. 처리 후 질문을 다시 입력해 주세요.")
                 result = {"run_id": e.run_id, "status": "waiting_approval", "approval": run["approval"]}
-            if result := await until_done(result, tools):
-                print(result["answer"])
+            await until_done(result, tools)
 
 
 if __name__ == "__main__":

@@ -51,15 +51,21 @@ class ThreadBusy(Exception):
         self.run_id = run_id
 
 
-# 실행 결과는 두 가지 중 하나
-#   {"run_id", "status": "completed", "answer"}
-#   {"run_id", "status": "waiting_approval", "approval": {"tool", "args"}}
-#     → 사용자 결정을 받아 resume_run(run_id, approved)로 이어 감
-# 모델 호출이 실패하면 상태를 저장하고 예외를 다시 던짐 → retry_run(run_id)로 실패 지점부터 재시도
+# 실행은 이벤트를 차례로 내보낸다 (stream_* 함수). 마지막은 항상 done
+#   {"event": "run", "run_id"}                          시작 (실패했을 때 재시도할 run_id를 먼저 알 수 있게)
+#   {"event": "tool_call", "step", "name", "args"}
+#   {"event": "tool_result", "step", "name", "output"}
+#   {"event": "token", "text"}                          모델 답변 조각
+#   {"event": "done", "run_id", "status": "completed", "answer"}
+#   {"event": "done", "run_id", "status": "waiting_approval", "approval": {"tool", "args"}}
+#     → 사용자 결정을 받아 stream_resume / resume_run(run_id, approved)로 이어 감
+# 결과만 필요하면 run_agent / resume_run / retry_run (done 이벤트 내용을 돌려줌)
+# 모델 호출이 실패하면 상태를 저장하고 예외를 다시 던짐 → retry로 실패 지점부터 재시도
+# stream_* 함수는 상태 검사(ThreadBusy, RunStateError)를 첫 이벤트 전에 바로 해서, 스트림을 열기 전에 에러를 낼 수 있음
 
 # tools: 도구를 제공하는 ConnectorHub (승인 확인, 서버 라우팅, 호출 기록까지 맡음)
 # trace: 리스트를 넘기면 도구 호출 기록을 여기에 쌓아줌
-async def run_agent(question, thread_id, tools, trace=None):
+def stream_agent(question, thread_id, tools, trace=None):
     if busy := active_run(thread_id):
         raise ThreadBusy(busy)
     run = {
@@ -70,18 +76,18 @@ async def run_agent(question, thread_id, tools, trace=None):
         "results": [],      # 현재 스텝에서 이미 실행한 도구 결과
         "pending": [],      # 아직 처리 안 한 도구 호출
     }
-    return await drive(run, tools, trace)
+    return drive(run, tools, trace)
 
 
-async def resume_run(run_id, approved, tools, trace=None):
+def stream_resume(run_id, approved, tools, trace=None):
     run = claim_run(run_id, "waiting_approval")
     if run is None:
         raise RunStateError("승인 대기 중인 실행이 아닙니다")
-    return await drive(run, tools, trace, decision="approved" if approved else "denied")
+    return drive(run, tools, trace, decision="approved" if approved else "denied")
 
 
 # 이미 실행한 도구는 다시 실행하지 않고, 실패한 모델 호출부터 다시 함
-async def retry_run(run_id, tools, trace=None):
+def stream_retry(run_id, tools, trace=None):
     info = get_run(run_id)
     # 실패 뒤에 같은 thread에서 대화가 더 진행됐으면, 이 턴을 끼워 넣을 수 없음
     if info and latest_run(info["thread_id"]) != run_id:
@@ -89,7 +95,27 @@ async def retry_run(run_id, tools, trace=None):
     run = claim_run(run_id, "failed")
     if run is None:
         raise RunStateError("실패한 실행이 아닙니다")
-    return await drive(run, tools, trace)
+    return drive(run, tools, trace)
+
+
+async def run_agent(question, thread_id, tools, trace=None):
+    return await result_of(stream_agent(question, thread_id, tools, trace))
+
+
+async def resume_run(run_id, approved, tools, trace=None):
+    return await result_of(stream_resume(run_id, approved, tools, trace))
+
+
+async def retry_run(run_id, tools, trace=None):
+    return await result_of(stream_retry(run_id, tools, trace))
+
+
+async def result_of(events):
+    result = None
+    async for e in events:
+        if e["event"] == "done":
+            result = {k: v for k, v in e.items() if k != "event"}
+    return result
 
 
 # 모델 호출과 도구 실행을 반복하다가, 승인이 필요한 호출을 만나면 상태를 DB에 저장하고 멈춤
@@ -101,6 +127,7 @@ async def drive(run, tools, trace=None, decision=None):
         tools=[types.Tool(function_declarations=tools.declarations())],
     )
     history = load_history(run["thread_id"])     # 턴이 끝나기 전엔 저장 안 하니 멈춘 사이에도 그대로
+    yield {"event": "run", "run_id": run["id"]}
 
     try:
         while True:
@@ -109,10 +136,12 @@ async def drive(run, tools, trace=None, decision=None):
                 call = run["pending"][0]
                 if tools.needs_approval(call["name"]) and decision is None:
                     save_state(run, "waiting_approval")
-                    return {
-                        "run_id": run["id"], "status": "waiting_approval",
+                    yield {
+                        "event": "done", "run_id": run["id"], "status": "waiting_approval",
                         "approval": {"tool": call["name"], "args": call["args"]},
                     }
+                    return
+                yield {"event": "tool_call", "step": run["step"], "name": call["name"], "args": call["args"]}
                 output = await tools.call(call["name"], call["args"], run["thread_id"], decision)
                 decision = None                  # 결정은 멈췄던 호출 하나에만 적용
                 log.info("[%s번째] %s(%s) → %s", run["step"], call["name"], call["args"], output)
@@ -122,6 +151,7 @@ async def drive(run, tools, trace=None, decision=None):
                     id=call["id"], name=call["name"], response=output,
                 )))
                 run["pending"].pop(0)
+                yield {"event": "tool_result", "step": run["step"], "name": call["name"], "output": output}
             if run["results"]:
                 run["turn"].append(types.Content(role="user", parts=run["results"]))
                 run["results"] = []
@@ -135,24 +165,24 @@ async def drive(run, tools, trace=None, decision=None):
                         function_calling_config=types.FunctionCallingConfig(mode="NONE")  # 도구 사용 금지
                     ),
                 )
-                res = await client.aio.models.generate_content(
-                    model=MODEL,
-                    contents=history + run["turn"] + [FINAL_REQUEST],  # 강제 마무리 지시는 기록에 남기지 않음
-                    config=final_config,
-                )
-                return complete(run, res, fallback="작업을 끝내지 못했습니다.")
+                parts = []
+                # 강제 마무리 지시는 기록에 남기지 않음
+                async for e in stream_model(history + run["turn"] + [FINAL_REQUEST], final_config, parts):
+                    yield e
+                yield complete(run, parts, fallback="작업을 끝내지 못했습니다.")
+                return
 
             # 3. 모델 호출
-            res = await client.aio.models.generate_content(
-                model=MODEL, contents=history + run["turn"], config=config,
-            )
-            if not res.function_calls:           # 도구 요청이 없으면 끝
-                return complete(run, res)
+            parts = []
+            async for e in stream_model(history + run["turn"], config, parts):
+                yield e
+            calls = [p.function_call for p in parts if p.function_call]
+            if not calls:                        # 도구 요청이 없으면 끝
+                yield complete(run, parts)
+                return
             run["step"] += 1
-            run["turn"].append(res.candidates[0].content)
-            run["pending"] = [
-                {"id": c.id, "name": c.name, "args": dict(c.args or {})} for c in res.function_calls
-            ]
+            run["turn"].append(types.Content(role="model", parts=parts))
+            run["pending"] = [{"id": c.id, "name": c.name, "args": dict(c.args or {})} for c in calls]
     except Exception as e:
         # 도구 에러는 Hub가 결과로 돌려주니, 여기 오는 건 모델 호출 실패
         # 이미 실행한 도구 결과까지 저장해 두어야 재시도할 때 도구(예: 경비 신청)가 두 번 실행되지 않음
@@ -161,11 +191,22 @@ async def drive(run, tools, trace=None, decision=None):
         raise
 
 
-def complete(run, res, fallback=None):
-    if res.candidates and res.candidates[0].content:
-        run["turn"].append(res.candidates[0].content)
+# Gemini 응답을 스트리밍으로 받으며 답변 조각을 token 이벤트로 내보내고, 받은 part는 parts에 모음
+# part는 쪼개진 그대로 저장함 (thought_signature가 붙은 part를 다시 보내야 해서 합치지 않음)
+async def stream_model(contents, config, parts):
+    async for chunk in await client.aio.models.generate_content_stream(model=MODEL, contents=contents, config=config):
+        content = chunk.candidates[0].content if chunk.candidates else None
+        for p in (content.parts if content else None) or []:
+            parts.append(p)
+            if p.text and not p.thought:
+                yield {"event": "token", "text": p.text}
+
+
+def complete(run, parts, fallback=None):
+    if parts:
+        run["turn"].append(types.Content(role="model", parts=parts))
     save_messages(run["thread_id"], run["turn"])
-    answer = res.text or fallback
+    answer = "".join(p.text for p in parts if p.text and not p.thought) or fallback
     finish_run(run["id"], answer)
-    return {"run_id": run["id"], "status": "completed", "answer": answer}
+    return {"event": "done", "run_id": run["id"], "status": "completed", "answer": answer}
 
