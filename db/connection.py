@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     server      TEXT NOT NULL,
     tool        TEXT NOT NULL,
     args        TEXT NOT NULL,      -- JSON
-    approval    TEXT NOT NULL,      -- not_required / approved / denied
+    approval    TEXT NOT NULL,      -- not_required / approved / denied / missing(승인 없이 들어온 호출)
     status      TEXT NOT NULL,      -- ok / error
     output      TEXT,               -- JSON
     duration_ms INTEGER,
@@ -43,6 +43,23 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 );
 
 CREATE INDEX IF NOT EXISTS idx_tool_calls_thread ON tool_calls (thread_id, id);
+
+-- Agent 실행 한 번(사용자 메시지 하나를 처리하는 턴). 승인 대기로 멈추면 이어 갈 상태를 저장
+CREATE TABLE IF NOT EXISTS runs (
+    id         TEXT PRIMARY KEY,
+    thread_id  TEXT NOT NULL,
+    status     TEXT NOT NULL,       -- running / waiting_approval / completed / failed
+    step       INTEGER NOT NULL DEFAULT 0,
+    turn       TEXT,                -- 이번 턴에 생긴 메시지 (types.Content JSON 목록)
+    results    TEXT,                -- 현재 스텝에서 이미 실행한 도구 결과 (types.Part JSON 목록)
+    pending    TEXT,                -- 아직 처리 안 한 도구 호출. 첫 번째가 승인 대기 중인 호출
+    answer     TEXT,
+    error      TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_runs_thread ON runs (thread_id, status);
 """
 
 conn = sqlite3.connect(DB_PATH)

@@ -17,7 +17,7 @@ os.environ["DB_PATH"] = "data/eval.db"      # 평가 대화는 실제 기록과 
 from google.genai import errors
 
 from connectors.hub import ConnectorHub
-from core import run_agent
+from core import resume_run, run_agent
 
 HERE = Path(__file__).parent
 CASES = json.loads((HERE / "cases.json").read_text())
@@ -52,10 +52,13 @@ def check(case, answer, trace):
 
 async def run_case(case, tools, retries=2):
     trace = []
-    approve = lambda name, args: case.get("approve", "n") == "y"
+    thread_id = f"eval-{uuid.uuid4().hex[:8]}"
     started = time.time()
     try:
-        answer = await run_agent(case["question"], f"eval-{uuid.uuid4().hex[:8]}", tools, approve=approve, trace=trace)
+        result = await run_agent(case["question"], thread_id, tools, trace=trace)
+        while result["status"] == "waiting_approval":       # 승인 대기로 멈추면 케이스에 정한 대로 결정
+            result = await resume_run(result["run_id"], case.get("approve", "n") == "y", tools, trace=trace)
+        answer = result["answer"]
         fails = check(case, answer or "", trace)
     except errors.APIError as e:
         # 429: 무료 등급 분당 요청 제한, 503: 모델 서버 과부하 → 기다렸다 처음부터 다시
@@ -69,6 +72,7 @@ async def run_case(case, tools, retries=2):
     return {
         "id": case["id"],
         "question": case["question"],
+        "thread_id": thread_id,             # data/eval.db에서 대화와 감사 로그를 찾을 때
         "passed": not fails,
         "fails": fails,
         "tools": [t["name"] for t in trace],

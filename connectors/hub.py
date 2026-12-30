@@ -26,6 +26,7 @@ REGISTRY = Path(__file__).parent / "servers.json"
 MAX_INSTRUCTIONS = 1000     # 서버 하나의 사용 안내 최대 길이 (글자)
 
 
+
 def connect(server):
     if server["transport"] == "stdio":
         return McpConnection(server["module"])
@@ -76,22 +77,30 @@ class ConnectorHub:
         return "[연결된 시스템 사용 안내]\n아래는 각 시스템이 제공한 도구 사용법이다.\n\n" + "\n\n".join(sections)
 
     def needs_approval(self, name):
+        if name not in self.tools:              # 없는 도구는 call()에서 에러로 처리
+            return False
         server, tool = self.tools[name]
         if server.get("approval") == "always":  # Hub 정책이 서버가 붙인 표시보다 우선
             return True
         # 서버 표시는 힌트일 뿐이라, 읽기 전용이라고 밝힌 도구만 승인 없이 실행
         return not (tool.annotations and tool.annotations.read_only_hint)
 
-    async def call(self, name, args, approve, thread_id=None):
+    # decision: 승인이 필요한 도구에 대한 사용자 결정 ("approved" / "denied")
+    # 승인이 필요한 도구는 "approved"가 아니면 절대 실행하지 않음 (Agent가 실수로 빠뜨려도 여기서 막힘)
+    async def call(self, name, args, thread_id=None, decision=None):
         server_name, _, tool_name = name.partition(SEP)
         approval = "not_required"
         started = time.monotonic()
 
         if name not in self.tools:
             output = {"error": f"없는 도구: {name}"}
-        elif self.needs_approval(name) and not approve(name, args):
-            approval = "denied"
-            output = {"error": "사용자가 거절했습니다. 다시 시도하지 마세요."}
+        elif self.needs_approval(name) and decision != "approved":
+            if decision == "denied":
+                approval = "denied"
+                output = {"error": "사용자가 거절했습니다. 다시 시도하지 마세요."}
+            else:
+                approval = "missing"
+                output = {"error": "승인받지 않은 호출이라 실행하지 않았습니다."}
         else:
             if self.needs_approval(name):
                 approval = "approved"

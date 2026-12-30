@@ -1,3 +1,5 @@
+import uuid
+
 from google.genai import types
 
 from db.connection import conn
@@ -10,6 +12,18 @@ def is_turn_start(content):
     return content.role == "user" and any(p.text for p in content.parts or [])
 
 
+def create_thread():
+    thread_id = uuid.uuid4().hex
+    with conn:
+        conn.execute("INSERT INTO threads (id) VALUES (?)", (thread_id,))
+    return thread_id
+
+
+def thread_exists(thread_id):
+    return conn.execute("SELECT 1 FROM threads WHERE id = ?", (thread_id,)).fetchone() is not None
+
+
+# max_turns=None 이면 자르지 않고 전부 (화면에 대화 기록을 보여줄 때)
 def load_history(thread_id, max_turns=MAX_TURNS):
     rows = conn.execute(
         "SELECT content FROM messages WHERE thread_id = ? ORDER BY id", (thread_id,)
@@ -18,7 +32,7 @@ def load_history(thread_id, max_turns=MAX_TURNS):
 
     # 턴 경계에서만 잘라야 function_call / function_response 쌍이 안 깨짐
     starts = [i for i, c in enumerate(history) if is_turn_start(c)]
-    if len(starts) > max_turns:
+    if max_turns and len(starts) > max_turns:
         history = history[starts[-max_turns]:]
     return history
 
