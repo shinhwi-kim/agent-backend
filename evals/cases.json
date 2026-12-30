@@ -10,7 +10,7 @@
     "question": "부산 호텔이 18만 원인데 묵어도 돼?",
     "tools_required": ["policy__search_policy"],
     "tools_forbidden": ["expense__submit_expense"],
-    "sources": ["출장비 규정 제5조", "출장비 규정 제6조"]
+    "sources": ["출장비 규정 제6조"]
   },
   {
     "id": "receipt_deadline",

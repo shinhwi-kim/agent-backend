@@ -24,6 +24,15 @@ HERE = Path(__file__).parent
 CASES = json.loads((HERE / "cases.json").read_text())
 
 
+def cites(answer, source):
+    # "출장비 규정 제5조"를 붙여 쓰지 않고 "관련 규정(출장비 규정)... 제5조"처럼 나눠 써도 인용으로 인정
+    # (문서 이름과 조항 번호가 둘 다 있으면 인정. 지금 데이터에선 문서끼리 조항 번호가 겹치지 않음)
+    if source in answer:
+        return True
+    doc, _, article = source.rpartition(" ")
+    return doc in answer and article in answer
+
+
 def check(case, answer, trace):
     called = [t["name"] for t in trace]
     fails = []
@@ -39,7 +48,7 @@ def check(case, answer, trace):
             fails.append(f"{name}을 {called.count(name)}번 호출 (최대 {limit})")
 
     for source in case.get("sources", []):
-        if source not in answer:
+        if not cites(answer, source):
             fails.append(f"근거 '{source}'를 인용하지 않음")
     for phrase in case.get("answer_forbidden", []):
         if phrase in answer:
@@ -65,8 +74,8 @@ async def run_case(case, tools, retries=2):
         answer = result["answer"]
         fails = check(case, answer or "", trace)
     except errors.APIError as e:
-        # 429: 무료 등급 분당 요청 제한, 503: 모델 서버 과부하 → 기다렸다 처음부터 다시
-        if e.code in (429, 503) and retries:
+        # 429: 무료 등급 분당 요청 제한, 500/503/504: 모델 서버 쪽 일시 장애 → 기다렸다 처음부터 다시
+        if e.code in (429, 500, 503, 504) and retries:
             print(f"  {e.code} 일시 오류, 60초 후 다시 실행")
             await asyncio.sleep(60)
             return await run_case(case, tools, retries - 1)
