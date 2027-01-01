@@ -31,7 +31,7 @@ async def show(events):
             result = {k: v for k, v in e.items() if k != "event"}
     if printed:
         print()
-    elif result and result["status"] == "completed":
+    elif result and result["status"] in ("completed", "blocked"):
         print(result["answer"])
     return result
 
@@ -79,4 +79,5 @@ async def main(thread_id):
 if __name__ == "__main__":
     logging.basicConfig(format="%(message)s")           # 라이브러리 로그는 WARNING 이상만
     logging.getLogger("core").setLevel(logging.INFO)     # 도구 호출 기록은 화면에 보여줌
+    logging.getLogger("guardrails").setLevel(logging.INFO)
     asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else uuid.uuid4().hex[:8]))

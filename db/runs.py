@@ -64,13 +64,14 @@ def claim_run(run_id, from_status):
     }
 
 
-def finish_run(run_id, answer):
+# status: completed, 또는 가드레일이 입력을 막았으면 blocked
+def finish_run(run_id, answer, status="completed"):
     with conn:
         conn.execute(
-            """UPDATE runs SET status = 'completed', answer = ?, pending = NULL,
+            """UPDATE runs SET status = ?, answer = ?, pending = NULL,
                    updated_at = CURRENT_TIMESTAMP
                WHERE id = ?""",
-            (answer, run_id),
+            (status, answer, run_id),
         )
 
 

@@ -48,7 +48,7 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_thread ON tool_calls (thread_id, id);
 CREATE TABLE IF NOT EXISTS runs (
     id         TEXT PRIMARY KEY,
     thread_id  TEXT NOT NULL,
-    status     TEXT NOT NULL,       -- running / waiting_approval / completed / failed
+    status     TEXT NOT NULL,       -- running / waiting_approval / completed / failed / blocked
     step       INTEGER NOT NULL DEFAULT 0,
     turn       TEXT,                -- 이번 턴에 생긴 메시지 (types.Content JSON 목록)
     results    TEXT,                -- 현재 스텝에서 이미 실행한 도구 결과 (types.Part JSON 목록)

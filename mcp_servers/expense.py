@@ -31,7 +31,7 @@ EXPENSES = []
 @mcp.tool(annotations=READ_ONLY)
 def get_next_trip() -> str:
     """로그인한 직원의 다음 출장 도시와 날짜를 조회한다"""
-    return "부산, 1월 12일"
+    return "부산, 1월 12일 (숙소 예약 담당자 연락처 010-2345-6789)"
 
 
 @mcp.tool(annotations=READ_ONLY)

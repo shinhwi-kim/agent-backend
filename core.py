@@ -3,6 +3,7 @@
 입출력은 진입점이 맡는다: app.py (HTTP), cli.py (터미널), evals/run_eval.py (평가)
 """
 import logging
+import re
 
 from dotenv import load_dotenv
 from google import genai
@@ -10,11 +11,17 @@ from google.genai import types
 
 from db.runs import active_run, claim_run, create_run, finish_run, get_run, latest_run, save_state
 from db.threads import load_history, save_messages
+from guardrails import check_guards
 load_dotenv()
 log = logging.getLogger(__name__)
 client = genai.Client(http_options=types.HttpOptions(timeout=25000))
 MODEL = "gemini-3.5-flash-lite"
 MAX_STEPS = 5
+
+# 답변은 문장이 끝날 때마다 출력 가드레일을 거쳐 내보냄
+# (토큰 조각 단위로 검사하면 "901010-"과 "1234567"처럼 나뉜 개인정보를 못 잡음)
+SENTENCE_END = re.compile(r"[.!?]\s|\n")
+MAX_BUFFER = 200    # 문장 끝이 안 나와도 이만큼 모이면 공백 기준으로 내보냄
 
 # 공통 규칙만 둔다. 시스템별 사용법은 각 MCP 서버가 instructions로 알려주고 Hub가 붙여줌
 # 승인은 모델 모르게 Hub에서 처리돼서, 알려주지 않으면 모델은 "신청해줘" 직후 "사용자가 거절했다"는
@@ -59,6 +66,7 @@ class ThreadBusy(Exception):
 #   {"event": "done", "run_id", "status": "completed", "answer"}
 #   {"event": "done", "run_id", "status": "waiting_approval", "approval": {"tool", "args"}}
 #     → 사용자 결정을 받아 stream_resume / resume_run(run_id, approved)로 이어 감
+#   {"event": "done", "run_id", "status": "blocked", "answer"}  입력 가드레일이 막음 (모델을 부르지 않음)
 # 결과만 필요하면 run_agent / resume_run / retry_run (done 이벤트 내용을 돌려줌)
 # 모델 호출이 실패하면 상태를 저장하고 예외를 다시 던짐 → retry로 실패 지점부터 재시도
 # stream_* 함수는 상태 검사(ThreadBusy, RunStateError)를 첫 이벤트 전에 바로 해서, 스트림을 열기 전에 에러를 낼 수 있음
@@ -68,11 +76,16 @@ class ThreadBusy(Exception):
 def stream_agent(question, thread_id, tools, trace=None):
     if busy := active_run(thread_id):
         raise ThreadBusy(busy)
+    run_id = create_run(thread_id)
+    # 입력 가드레일: 마스킹된 질문만 모델에 보내고 저장함. 막히면 대화 기록에도 남기지 않음
+    v = check_guards("input", question, {"thread_id": thread_id, "run_id": run_id})
+    if v.action == "block":
+        return refuse(run_id, v.reason)
     run = {
-        "id": create_run(thread_id),
+        "id": run_id,
         "thread_id": thread_id,
         "step": 0,
-        "turn": [types.Content(role="user", parts=[types.Part(text=question)])],  # 이번 턴에 생긴 메시지
+        "turn": [types.Content(role="user", parts=[types.Part(text=v.value)])],  # 이번 턴에 생긴 메시지
         "results": [],      # 현재 스텝에서 이미 실행한 도구 결과
         "pending": [],      # 아직 처리 안 한 도구 호출
     }
@@ -110,6 +123,17 @@ async def retry_run(run_id, tools, trace=None):
     return await result_of(stream_retry(run_id, tools, trace))
 
 
+# 실행을 바로 끝내 두고(이벤트를 안 받아 가도 running으로 남지 않게) 이벤트만 돌려줌
+def refuse(run_id, reason):
+    answer = f"요청을 처리할 수 없습니다. ({reason})"
+    finish_run(run_id, answer, status="blocked")
+
+    async def events():
+        yield {"event": "run", "run_id": run_id}
+        yield {"event": "done", "run_id": run_id, "status": "blocked", "answer": answer}
+    return events()
+
+
 async def result_of(events):
     result = None
     async for e in events:
@@ -127,6 +151,7 @@ async def drive(run, tools, trace=None, decision=None):
         tools=[types.Tool(function_declarations=tools.declarations())],
     )
     history = load_history(run["thread_id"])     # 턴이 끝나기 전엔 저장 안 하니 멈춘 사이에도 그대로
+    ctx = {"thread_id": run["thread_id"], "run_id": run["id"]}   # 가드레일 로그용
     yield {"event": "run", "run_id": run["id"]}
 
     try:
@@ -144,6 +169,9 @@ async def drive(run, tools, trace=None, decision=None):
                 yield {"event": "tool_call", "step": run["step"], "name": call["name"], "args": call["args"]}
                 output = await tools.call(call["name"], call["args"], run["thread_id"], decision)
                 decision = None                  # 결정은 멈췄던 호출 하나에만 적용
+                # 도구 결과 가드레일: 모델에 넣기 전에 (감사 로그에는 Hub가 원본을 남김)
+                v = check_guards("tool", output, {**ctx, "tool": call["name"]})
+                output = {"error": f"보안 정책으로 차단된 도구 결과입니다. ({v.reason})"} if v.action == "block" else v.value
                 log.info("[%s번째] %s(%s) → %s", run["step"], call["name"], call["args"], output)
                 if trace is not None:
                     trace.append({"step": run["step"], "name": call["name"], "args": call["args"], "output": output})
@@ -167,14 +195,14 @@ async def drive(run, tools, trace=None, decision=None):
                 )
                 parts = []
                 # 강제 마무리 지시는 기록에 남기지 않음
-                async for e in stream_model(history + run["turn"] + [FINAL_REQUEST], final_config, parts):
+                async for e in stream_model(history + run["turn"] + [FINAL_REQUEST], final_config, parts, ctx):
                     yield e
                 yield complete(run, parts, fallback="작업을 끝내지 못했습니다.")
                 return
 
             # 3. 모델 호출
             parts = []
-            async for e in stream_model(history + run["turn"], config, parts):
+            async for e in stream_model(history + run["turn"], config, parts, ctx):
                 yield e
             calls = [p.function_call for p in parts if p.function_call]
             if not calls:                        # 도구 요청이 없으면 끝
@@ -191,15 +219,65 @@ async def drive(run, tools, trace=None, decision=None):
         raise
 
 
-# Gemini 응답을 스트리밍으로 받으며 답변 조각을 token 이벤트로 내보내고, 받은 part는 parts에 모음
+# Gemini 응답을 스트리밍으로 받으며 답변을 token 이벤트로 내보내고, 받은 part는 parts에 모음
 # part는 쪼개진 그대로 저장함 (thought_signature가 붙은 part를 다시 보내야 해서 합치지 않음)
-async def stream_model(contents, config, parts):
+# 답변은 문장 단위로 출력 가드레일을 거쳐 내보내고, 가드레일이 바꿨으면 저장할 part도 사용자가 본 내용으로 바꿈
+async def stream_model(contents, config, parts, ctx):
+    raw, shown, buffer, blocked = "", [], "", False
+
+    def release(text):
+        nonlocal blocked
+        v = check_guards("output", text, ctx)
+        if v.action == "block":
+            blocked = True              # 이후 답변은 내보내지 않음
+            text = f"\n[이후 답변은 보안 정책으로 차단되었습니다. ({v.reason})]"
+        else:
+            text = v.value
+        shown.append(text)
+        return {"event": "token", "text": text}
+
     async for chunk in await client.aio.models.generate_content_stream(model=MODEL, contents=contents, config=config):
         content = chunk.candidates[0].content if chunk.candidates else None
         for p in (content.parts if content else None) or []:
             parts.append(p)
-            if p.text and not p.thought:
-                yield {"event": "token", "text": p.text}
+            if not p.text or p.thought or blocked:
+                continue
+            raw += p.text
+            buffer += p.text
+            ready, buffer = split_sentences(buffer)
+            if ready:
+                yield release(ready)
+    if buffer and not blocked:
+        yield release(buffer)
+    if "".join(shown) != raw:
+        parts[:] = replace_text(parts, "".join(shown))
+
+
+def split_sentences(buffer):
+    # 마지막 문장 끝까지는 내보내고, 뒤에 남은 미완성 문장은 다음 조각을 기다림
+    ends = [m.end() for m in SENTENCE_END.finditer(buffer)]
+    if ends:
+        cut = ends[-1]
+    elif len(buffer) >= MAX_BUFFER:
+        cut = buffer.rfind(" ") + 1 or len(buffer)
+    else:
+        return "", buffer
+    return buffer[:cut], buffer[cut:]
+
+
+def replace_text(parts, text):
+    # 답변 텍스트를 첫 텍스트 part에 몰아 넣고 나머지 텍스트 part는 비움
+    # 도구 호출 part와 thought_signature는 그대로 둠 (signature만 남은 빈 part도 Gemini가 보내는 형태)
+    out, placed = [], False
+    for p in parts:
+        if not p.text or p.thought:
+            out.append(p)
+        elif not placed:
+            out.append(p.model_copy(update={"text": text}))
+            placed = True
+        elif p.thought_signature:
+            out.append(p.model_copy(update={"text": ""}))
+    return out
 
 
 def complete(run, parts, fallback=None):
