@@ -5,5 +5,5 @@
 GUARDS = {
     "input": ["privacy"],
     "tool": ["privacy"],
-    "output": ["privacy"],
+    "output": ["privacy", "citation"],
 }

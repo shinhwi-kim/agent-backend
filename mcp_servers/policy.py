@@ -11,7 +11,8 @@ from mcp.types import ToolAnnotations
 from knowledge_base.search import search
 
 INSTRUCTIONS = """사내 규정(출장비, 휴가, 보안 등) 검색 시스템.
-- 규정에 관한 답은 search_policy 결과에 있는 내용으로만 하고, 근거 조항을 함께 적는다.
+- 규정에 관한 답은 search_policy 결과에 있는 내용으로만 한다.
+- 근거는 그 내용을 말한 문장 끝에 결과의 source를 그대로 대괄호로 적는다. 예: 사전에 부서장 승인을 받아야 합니다 [출장비 규정 제6조].
 - 검색 결과에 답이 없으면 규정에서 찾지 못했다고 말한다."""
 
 mcp = MCPServer("policy", instructions=INSTRUCTIONS, log_level="WARNING")

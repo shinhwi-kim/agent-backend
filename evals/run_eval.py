@@ -19,6 +19,7 @@ from google.genai import errors
 
 from connectors.hub import ConnectorHub
 from core import resume_run, run_agent
+from guardrails.citation import UNVERIFIED
 
 HERE = Path(__file__).parent
 CASES = json.loads((HERE / "cases.json").read_text())
@@ -53,6 +54,8 @@ def check(case, answer, trace):
     for phrase in case.get("answer_forbidden", []):
         if phrase in answer:
             fails.append(f"답변에 '{phrase}'가 들어감")
+    if UNVERIFIED in answer:                # 모든 케이스 공통: 검색하지 않은 조항을 인용하면 안 됨
+        fails.append("검색 결과에 없는 조항을 인용함")
     if case.get("not_found") and "찾지 못" not in answer:
         fails.append("규정에서 찾지 못했다고 답하지 않음")
 
@@ -71,7 +74,7 @@ async def run_case(case, tools, retries=2):
         result = await run_agent(case["question"], thread_id, tools, trace=trace)
         while result["status"] == "waiting_approval":       # 승인 대기로 멈추면 케이스에 정한 대로 결정
             result = await resume_run(result["run_id"], case.get("approve", "n") == "y", tools, trace=trace)
-        answer = result["answer"]
+        answer, sources = result["answer"], result.get("sources", [])
         fails = check(case, answer or "", trace)
     except errors.APIError as e:
         # 429: 무료 등급 분당 요청 제한, 500/503/504: 모델 서버 쪽 일시 장애 → 기다렸다 처음부터 다시
@@ -79,9 +82,9 @@ async def run_case(case, tools, retries=2):
             print(f"  {e.code} 일시 오류, 60초 후 다시 실행")
             await asyncio.sleep(60)
             return await run_case(case, tools, retries - 1)
-        answer, fails = "", [f"실행 에러: {str(e)[:200]}"]
+        answer, sources, fails = "", [], [f"실행 에러: {str(e)[:200]}"]
     except Exception as e:
-        answer, fails = "", [f"실행 에러: {str(e)[:200]}"]
+        answer, sources, fails = "", [], [f"실행 에러: {str(e)[:200]}"]
     return {
         "id": case["id"],
         "question": case["question"],
@@ -90,6 +93,7 @@ async def run_case(case, tools, retries=2):
         "fails": fails,
         "tools": [t["name"] for t in trace],
         "answer": answer,
+        "sources": [s["source"] for s in sources],     # 답변이 인용했고 실제 검색된 조항
         "seconds": round(time.time() - started, 1),
         "trace": trace,
     }

@@ -9,6 +9,7 @@
 import logging
 
 from guardrails.base import Guard, Verdict
+from guardrails.citation import CitationCheck, cited_sources
 from guardrails.config import GUARDS
 from guardrails.privacy import PrivacyCheck
 
@@ -16,19 +17,21 @@ log = logging.getLogger(__name__)
 
 REGISTRY = {
     "privacy": PrivacyCheck(),
+    "citation": CitationCheck(),
 }
 
 
-# ctx: 검사기가 참고할 정보 (thread_id, run_id, 도구 이름 등). 로그에도 남김
+# ctx: 검사기가 참고할 정보 (thread_id, run_id, 도구 이름, 근거 검증용 대화 기록과 이번 턴 메시지)
 def check_guards(stage, value, ctx=None):
     ctx = {**(ctx or {}), "stage": stage}
+    where = {k: ctx[k] for k in ("stage", "thread_id", "run_id", "tool") if k in ctx}   # 로그용
     modified = False
     for name in GUARDS.get(stage, []):
         v = REGISTRY[name].check(value, ctx)
         if v.action == "block":
-            log.warning("[가드레일] %s 단계에서 %s가 차단: %s %s", stage, name, v.reason, ctx)
+            log.warning("[가드레일] %s 단계에서 %s가 차단: %s %s", stage, name, v.reason, where)
             return v
         if v.action == "modify":
-            log.info("[가드레일] %s 단계에서 %s가 값을 수정 %s", stage, name, ctx)
+            log.info("[가드레일] %s 단계에서 %s가 값을 수정 %s %s", stage, name, v.reason, where)
             value, modified = v.value, True
     return Verdict("modify" if modified else "pass", value)

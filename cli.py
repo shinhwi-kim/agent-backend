@@ -33,6 +33,8 @@ async def show(events):
         print()
     elif result and result["status"] in ("completed", "blocked"):
         print(result["answer"])
+    for s in (result or {}).get("sources", []):     # 답변이 인용한 조항 원문
+        print(f"  [{s['source']}] {s['text']}")
     return result
 
 

@@ -11,7 +11,7 @@ from google.genai import types
 
 from db.runs import active_run, claim_run, create_run, finish_run, get_run, latest_run, save_state
 from db.threads import load_history, save_messages
-from guardrails import check_guards
+from guardrails import check_guards, cited_sources
 load_dotenv()
 log = logging.getLogger(__name__)
 client = genai.Client(http_options=types.HttpOptions(timeout=25000))
@@ -63,7 +63,7 @@ class ThreadBusy(Exception):
 #   {"event": "tool_call", "step", "name", "args"}
 #   {"event": "tool_result", "step", "name", "output"}
 #   {"event": "token", "text"}                          모델 답변 조각
-#   {"event": "done", "run_id", "status": "completed", "answer"}
+#   {"event": "done", "run_id", "status": "completed", "answer", "sources"}  sources: 답변이 인용했고 실제 검색된 조항
 #   {"event": "done", "run_id", "status": "waiting_approval", "approval": {"tool", "args"}}
 #     → 사용자 결정을 받아 stream_resume / resume_run(run_id, approved)로 이어 감
 #   {"event": "done", "run_id", "status": "blocked", "answer"}  입력 가드레일이 막음 (모델을 부르지 않음)
@@ -151,7 +151,8 @@ async def drive(run, tools, trace=None, decision=None):
         tools=[types.Tool(function_declarations=tools.declarations())],
     )
     history = load_history(run["thread_id"])     # 턴이 끝나기 전엔 저장 안 하니 멈춘 사이에도 그대로
-    ctx = {"thread_id": run["thread_id"], "run_id": run["id"]}   # 가드레일 로그용
+    # 가드레일에 넘길 정보. turn은 같은 리스트를 가리켜서 진행하며 쌓인 도구 결과를 근거 검증이 볼 수 있음
+    ctx = {"thread_id": run["thread_id"], "run_id": run["id"], "history": history, "turn": run["turn"]}
     yield {"event": "run", "run_id": run["id"]}
 
     try:
@@ -197,7 +198,7 @@ async def drive(run, tools, trace=None, decision=None):
                 # 강제 마무리 지시는 기록에 남기지 않음
                 async for e in stream_model(history + run["turn"] + [FINAL_REQUEST], final_config, parts, ctx):
                     yield e
-                yield complete(run, parts, fallback="작업을 끝내지 못했습니다.")
+                yield complete(run, parts, history, fallback="작업을 끝내지 못했습니다.")
                 return
 
             # 3. 모델 호출
@@ -206,7 +207,7 @@ async def drive(run, tools, trace=None, decision=None):
                 yield e
             calls = [p.function_call for p in parts if p.function_call]
             if not calls:                        # 도구 요청이 없으면 끝
-                yield complete(run, parts)
+                yield complete(run, parts, history)
                 return
             run["step"] += 1
             run["turn"].append(types.Content(role="model", parts=parts))
@@ -280,11 +281,12 @@ def replace_text(parts, text):
     return out
 
 
-def complete(run, parts, fallback=None):
+def complete(run, parts, history, fallback=None):
     if parts:
         run["turn"].append(types.Content(role="model", parts=parts))
     save_messages(run["thread_id"], run["turn"])
     answer = "".join(p.text for p in parts if p.text and not p.thought) or fallback
     finish_run(run["id"], answer)
-    return {"event": "done", "run_id": run["id"], "status": "completed", "answer": answer}
+    return {"event": "done", "run_id": run["id"], "status": "completed", "answer": answer,
+            "sources": cited_sources(answer, history, run["turn"])}
 
